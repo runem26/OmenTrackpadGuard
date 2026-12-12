@@ -1,33 +1,49 @@
 # OmenTrackpadGuard
 
-Small Windows tray utility for HP OMEN 16 laptops with the `ELAN0751` I2C Precision Touchpad.
+Software fix for the HP OMEN 16 touchpad lag, stutter, and freeze bug (`ELAN0751`).
 
-These pads commonly build up static/grounding drift that makes the cursor lag, jump, or freeze until you toggle the touchpad off and back on (`Fn+F11`). This tool watches raw HID input from the `ELAN0751` digitizer and automatically triggers a reset (`Ctrl+Win+F24` + direct I2C `Col04` recalibration) right after you lift your finger, plus a watchdog if the sensor stalls mid-swipe.
+## The problem
 
-## Requirements
+Many HP OMEN 16 laptops have a grounding/static issue on the touchpad. After using it for a bit, the cursor starts lagging, jumping around, or stops responding completely until you toggle the touchpad off and back on with `Fn+F11`.
 
-- Windows 10 or 11
-- HP OMEN 16 with an `ELAN0751` I2C touchpad
-- [.NET 7 SDK](https://dotnet.microsoft.com/download/dotnet/7.0) to build (or .NET 7 Desktop Runtime to run a built binary)
+The permanent hardware fix is opening the laptop to add grounding tape around the trackpad. If you don't want to open your laptop, this app runs in the background and automates the `Fn+F11` reset right after you lift your finger so static doesn't have time to build up.
 
-## Build and run
+## What it does
+
+- Lives in the Windows system tray and runs a fast reset automatically right after you lift your finger.
+- Detects mid-swipe freezes and recovers automatically; pressing `F9` forces an immediate manual reset anytime.
+- Ignores USB and Bluetooth mice, pauses resets while you are typing, and waits longer after two-finger scrolling so gestures aren't cut off.
+- Gives you a small tray window and a local page at `http://127.0.0.1:17510/` to tweak timing, change the hotkey, or check the reset log.
+
+## Compatibility
+
+- Windows 10 or Windows 11
+- HP OMEN 16 with an `ELAN0751` touchpad
+
+To check if you have this touchpad: open Device Manager, expand **Human Interface Devices**, open **I2C HID Device** > **Details** > **Hardware Ids**, and look for `ELAN0751`. Other touchpads won't be detected unless you change the device filter in `TouchpadHardwareEngine.cs`.
+
+## Setup
+
+1. Install the [.NET 7 SDK](https://dotnet.microsoft.com/download/dotnet/7.0).
+2. Download or clone this repo, open PowerShell in the folder, and build:
 
 ```powershell
 dotnet build -c Release
-dotnet run -c Release
 ```
 
-Once built, you can also start it with `Launch-OmenTrackpadGuard.bat` or silently in the background via `Start-SilentBackground.vbs`.
+3. Run `Launch-OmenTrackpadGuard.bat` (opens the settings window) or `Start-SilentBackground.vbs` (starts quietly in the tray).
 
-## Usage
+Closing or minimizing the window hides it to the tray. Autostart with Windows can be toggled from the tray icon menu or `http://127.0.0.1:17510/`.
 
-- Runs from the system tray; closing or minimizing the control window hides it to the tray.
-- Open the tray menu or go to `http://127.0.0.1:17510/` for live telemetry, timing settings, and reset logs.
-- Press `F9` (configurable) to force an immediate touchpad reset.
-- External USB/Bluetooth mice are ignored. Resets pause while typing and wait longer after multi-finger gestures so scrolling isn't interrupted.
-- Settings are saved to `config.json` next to the executable. Windows autostart can be toggled from the tray menu or web UI.
+To remove it: right-click the tray icon, uncheck **Start Automatically with Windows**, click **Quit**, and delete the folder.
 
-## Notes
+## Safety and privacy
 
-- Targets `ELAN0751` HID collections (`Col03`/`Col04`) and `ACPI\ELAN0751`. Other hardware will not be detected unless you change the device filter in `TouchpadHardwareEngine.cs`.
-- This is a software workaround for a hardware grounding/ESD issue.
+- No third-party dependencies or NuGet packages (standard .NET 7 only — see `OmenTrackpadGuard.csproj`), so you can inspect the few C# files and build it yourself.
+- Completely offline. No internet requests, telemetry, or auto-updater. The optional web UI binds only to `127.0.0.1` on your machine.
+- Does not require administrator rights and never touches drivers, BIOS, or Windows system files. It only saves `config.json` in its own folder and, if you turn on autostart, a standard user startup entry under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
+- Does not log keystrokes. It listens to raw input only to pause resets while you type — on keyboard events it just records a timestamp (`_lastKeyboardTick` in `TouchpadHardwareEngine.cs`) and ignores what key was pressed.
+
+## How it works (technical)
+
+The app reads raw HID packets from the `ELAN0751` digitizer (`Col03`) and performs a Windows Precision Touchpad toggle (`Ctrl+Win+F24`) combined with direct I2C `Col04` feature-report recalibration (`ACPI\ELAN0751`), escalating reset hold duration if a static lockup persists. Because the root cause is hardware static/grounding, software can't clear static mid-drag while your finger stays down — lifting your finger briefly or pressing `F9` resets the sensor.
