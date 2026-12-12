@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>OMEN 16 Trackpad Guard — ELAN0751 I2C Auto-Recalibrator</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-block">
+        <div class="brand-title-row">
+          <h1>OMEN 16 Trackpad Guard</h1>
+          <span id="hw-badge" class="badge badge-ok">ELAN0751 Checking...</span>
+          <span id="state-badge" class="badge badge-neutral">Initializing</span>
+        </div>
+        <p id="device-subtitle" class="subtitle">HP OMEN 16 (ELAN0751) · Direct I2C Col04 Baseline Recalibrator</p>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-simulate" type="button" class="btn btn-secondary">
+          <span class="btn-label">Simulate Swipe + Lift</span>
+        </button>
+        <button id="btn-reset-now" type="button" class="btn btn-primary">
+          <span class="btn-label">Reset Touchpad Now</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="metrics-grid" aria-label="Live Hardware Telemetry">
+      <article class="metric-card">
+        <span class="metric-label">ELAN0751 Touchpad Packets</span>
+        <strong id="metric-tp-packets" class="metric-value">0</strong>
+        <span id="metric-col-status" class="metric-sub">Col03 Digitizer + Col04 Config</span>
+      </article>
+
+      <article class="metric-card">
+        <span class="metric-label">External Mouse Ignored</span>
+        <strong id="metric-ext-packets" class="metric-value">0</strong>
+        <span class="metric-sub">USB / BT mice never trigger resets</span>
+      </article>
+
+      <article class="metric-card">
+        <span class="metric-label">Hardware Resets Executed</span>
+        <strong id="metric-total-resets" class="metric-value">0</strong>
+        <span id="metric-last-time" class="metric-sub">Last: Never</span>
+      </article>
+
+      <article class="metric-card">
+        <span class="metric-label">Last Reset Latency</span>
+        <strong id="metric-last-duration" class="metric-value">— ms</strong>
+        <span id="metric-last-reason" class="metric-sub">No reset fired yet</span>
+      </article>
+    </section>
+
+    <main class="main-grid">
+      <section class="panel visualizer-panel">
+        <div class="panel-header">
+          <h2>Live ELAN0751 Surface Monitor</h2>
+          <span id="finger-readout" class="badge badge-neutral">0 Fingers</span>
+        </div>
+
+        <div id="trackpad-surface" class="trackpad-surface" role="img" aria-label="Live touchpad contact coordinates">
+          <div id="touch-dot" class="touch-dot" hidden></div>
+          <div class="trackpad-center-hint">
+            <span id="surface-status-text">Waiting for ELAN0751 touch input...</span>
+            <span id="coords-text" class="coords-readout">X: 0 · Y: 0</span>
+          </div>
+          <div class="trackpad-click-bar" aria-hidden="true"></div>
+        </div>
+
+        <div class="timers-box">
+          <div class="timer-row">
+            <div class="timer-meta">
+              <span>Time Since Finger Lift</span>
+              <strong id="lift-timer-text" class="tabular">0 ms</strong>
+            </div>
+            <progress id="lift-progress" max="300" value="0">0%</progress>
+          </div>
+
+          <div class="timer-row">
+            <div class="timer-meta">
+              <span>Cooldown Remaining</span>
+              <strong id="cooldown-timer-text" class="tabular">Ready (0 ms)</strong>
+            </div>
+            <progress id="cooldown-progress" max="1500" value="0">0%</progress>
+          </div>
+        </div>
+
+        <div class="limit-note">
+          <strong>Hardware Boundary Note:</strong> Software baseline recalibration runs automatically the instant your finger lifts off the pad (so it never creates a dead spot under an active finger). If static saturates the sensor mid-swipe during a multi-second drag, lift your finger briefly for <span id="inline-lift-ms" class="tabular">180</span> ms or press your panic hotkey (<kbd id="inline-hotkey">F9</kbd>).
+        </div>
+      </section>
+
+      <section class="panel controls-panel">
+        <div class="panel-header">
+          <h2>Auto-Recalibration Tuning</h2>
+          <span id="save-indicator" class="save-status" role="status" aria-live="polite">Synced</span>
+        </div>
+
+        <div class="preset-bar" role="group" aria-label="Sensitivity presets">
+          <button type="button" class="btn btn-chip" data-preset="aggressive">
+            <span class="btn-label">Fast (130ms Lift)</span>
+          </button>
+          <button type="button" class="btn btn-chip" data-preset="balanced">
+            <span class="btn-label">Balanced (180ms Lift)</span>
+          </button>
+          <button type="button" class="btn btn-chip" data-preset="gentle">
+            <span class="btn-label">Smooth (240ms Lift)</span>
+          </button>
+        </div>
+
+        <form id="config-form" class="config-form">
+          <div class="toggles-grid">
+            <label class="check-row" for="chk-auto-enabled">
+              <input type="checkbox" id="chk-auto-enabled" class="visually-hidden-fallback" checked>
+              <span>Auto-Recalibrate on Finger Lift</span>
+            </label>
+
+            <label class="check-row" for="chk-watchdog-enabled">
+              <input type="checkbox" id="chk-watchdog-enabled" class="visually-hidden-fallback" checked>
+              <span>Mid-Touch Stream Freeze Watchdog</span>
+            </label>
+
+            <label class="check-row" for="chk-startup">
+              <input type="checkbox" id="chk-startup" class="visually-hidden-fallback">
+              <span>Start Guard Automatically with Windows</span>
+            </label>
+          </div>
+
+          <div class="select-grid">
+            <div class="field-group">
+              <label for="sel-mode">Hardware Reset Method</label>
+              <select id="sel-mode">
+                <option value="CombinedOsAndI2c">Full OS Fn+F11 + I2C Power-Cycle (Strongest — Recommended)</option>
+                <option value="HybridI2cReset">Silent I2C Col04 Only (Surface + PTP Mode, No OSD)</option>
+                <option value="SurfaceSwitchOnly">I2C Surface Switch Only (Fastest ~35ms)</option>
+                <option value="InputModeCycle">I2C Input Mode Cycle (Mouse ↔ PTP Firmware Re-Init)</option>
+                <option value="OsToggleF24">Windows OS Hotkey Only (Ctrl+Win+F24)</option>
+              </select>
+            </div>
+
+            <div class="field-group">
+              <label for="sel-hotkey">1-Key Panic Reset Shortcut</label>
+              <select id="sel-hotkey">
+                <option value="F9">F9 (Single Key)</option>
+                <option value="F8">F8 (Single Key)</option>
+                <option value="F10">F10 (Single Key)</option>
+                <option value="Alt+F11">Alt + F11</option>
+                <option value="None">Disabled</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label-row">
+              <label for="rng-lift-delay">Finger-Lift Idle Trigger</label>
+              <output id="out-lift-delay" for="rng-lift-delay" class="tabular">180 ms</output>
+            </div>
+            <input type="range" id="rng-lift-delay" min="80" max="600" step="10" value="180">
+            <p class="field-hint">Fast sub-200ms post-lift recalibration (escalates to 130 ms automatically on static glitches).</p>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label-row">
+              <label for="rng-settle-delay">Zero-Handle D3 Sleep Settle Time</label>
+              <output id="out-settle-delay" for="rng-settle-delay" class="tabular">45 ms</output>
+            </div>
+            <input type="range" id="rng-settle-delay" min="15" max="250" step="5" value="45">
+            <p class="field-hint">Routine zero-handle sleep (~70 ms total reset; escalates to 180 ms only when static locks up).</p>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label-row">
+              <label for="rng-cooldown">Minimum Cooldown Between Resets</label>
+              <output id="out-cooldown" for="rng-cooldown" class="tabular">950 ms</output>
+            </div>
+            <input type="range" id="rng-cooldown" min="250" max="5000" step="50" value="950">
+            <p class="field-hint">Prevents back-to-back resets during rapid taps; bypassed (450 ms) on static glitches.</p>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label-row">
+              <label for="rng-min-touch">Minimum Touch Activity Before Arming</label>
+              <output id="out-min-touch" for="rng-min-touch" class="tabular">40 ms</output>
+            </div>
+            <input type="range" id="rng-min-touch" min="0" max="500" step="10" value="40">
+            <p class="field-hint">Cumulative finger contact time required to arm the next finger-lift reset (0 ms = reset after every tap).</p>
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-label-row">
+              <label for="rng-watchdog">Mid-Swipe Freeze Watchdog Timeout</label>
+              <output id="out-watchdog" for="rng-watchdog" class="tabular">1800 ms</output>
+            </div>
+            <input type="range" id="rng-watchdog" min="600" max="4000" step="100" value="1800">
+            <p class="field-hint">Recovers if ELAN0751 stalls mid-touch without firing prematurely during stationary hovers.</p>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <section class="panel log-panel" aria-label="Hardware Reset Event Log">
+      <div class="panel-header">
+        <h2>Recent Hardware Reset Log</h2>
+        <span class="subtitle">Direct I2C Col04 Readback Verified (`Report 0x03 == Mode 3`)</span>
+      </div>
+      <div class="log-scroller">
+        <table class="log-table">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Trigger</th>
+              <th>Method</th>
+              <th>Duration</th>
+              <th>Readback</th>
+              <th>Hardware Detail</th>
+            </tr>
+          </thead>
+          <tbody id="event-log-body">
+            <tr>
+              <td colspan="6" class="empty-row">Connecting to local OMEN Trackpad Guard daemon...</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
