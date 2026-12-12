@@ -22,7 +22,16 @@ The permanent hardware fix is opening the laptop to add grounding tape around th
 
 To check if you have this touchpad: open Device Manager, expand **Human Interface Devices**, open **I2C HID Device** > **Details** > **Hardware Ids**, and look for `ELAN0751`. Other touchpads won't be detected unless you change the device filter in `TouchpadHardwareEngine.cs`.
 
-## Setup
+## Download (recommended)
+
+1. Go to the [Releases](https://github.com/runem26/OmenTrackpadGuard/releases/latest) page and download `OmenTrackpadGuard-v*-win-x64.zip`.
+2. Extract the zip (keep `OmenTrackpadGuard.exe` and the `wwwroot` folder together) and run `OmenTrackpadGuard.exe`.
+
+No separate `.NET` install is needed — the release zip is self-contained and built automatically via [GitHub Actions](https://github.com/runem26/OmenTrackpadGuard/actions) on a clean Windows runner with a `SHA256SUMS.txt` checksum.
+
+Because the `.exe` is not signed with a paid code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first launch (click **More info** > **Run anyway**, or build it yourself from source below).
+
+## Build from source
 
 1. Install the [.NET 7 SDK](https://dotnet.microsoft.com/download/dotnet/7.0).
 2. Download or clone this repo, open PowerShell in the folder, and build:

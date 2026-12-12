@@ -1,0 +1,103 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 7
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '7.0.x'
+
+      - name: Publish self-contained win-x64 build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "${{ inputs.tag }}" }
+          if ([string]::IsNullOrWhiteSpace($tag)) { throw "Release tag is required." }
+          $ver = $tag -replace '^v', ''
+          if ($ver -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { $ver = "1.0.0" }
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          dotnet publish OmenTrackpadGuard.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:SelfContained=true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -p:Version=$ver `
+            -o publish_out
+
+          Get-ChildItem publish_out -Recurse -Filter "*.pdb" -ErrorAction SilentlyContinue | Remove-Item -Force
+
+          if (-not (Test-Path "publish_out\OmenTrackpadGuard.exe")) { throw "Missing OmenTrackpadGuard.exe" }
+          if (-not (Test-Path "publish_out\wwwroot\index.html")) { throw "Missing wwwroot\index.html" }
+
+      - name: Package zip and SHA-256 checksum
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $zipName = "OmenTrackpadGuard-$($env:TAG)-win-x64.zip"
+          $zipPath = "dist\$zipName"
+          Compress-Archive -Path "publish_out\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist\SHA256SUMS.txt"), "$hash  $zipName`n", (New-Object System.Text.UTF8Encoding($false)))
+
+          "ZIP_NAME=$zipName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ZIP_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $runUrl = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          $notes = @'
+          Self-contained Windows x64 build of **OmenTrackpadGuard __TAG__** — no separate .NET runtime install needed.
+
+          ### How to run
+          1. Download and extract `__ZIP_NAME__` (keep `OmenTrackpadGuard.exe` and the `wwwroot` folder together).
+          2. Run `OmenTrackpadGuard.exe`.
+
+          ### Verification & SmartScreen note
+          - **SHA-256 (`__ZIP_NAME__`):** `__ZIP_SHA256__` (also attached in `SHA256SUMS.txt`)
+          - **CI build log:** __RUN_URL__
+          - Because this binary is not signed with a paid code-signing certificate, Windows SmartScreen may show *"Windows protected your PC"* on first launch. You can verify the build log above or compile it yourself from source with `dotnet build -c Release`.
+          '@
+          $notes = $notes.Replace('__TAG__', $env:TAG).Replace('__ZIP_NAME__', $env:ZIP_NAME).Replace('__ZIP_SHA256__', $env:ZIP_SHA256).Replace('__RUN_URL__', $runUrl)
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) "dist\release_notes.md"), $notes, (New-Object System.Text.UTF8Encoding($false)))
+
+          $exists = $true
+          gh release view $env:TAG 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) { $exists = $false }
+
+          if ($exists) {
+            gh release upload $env:TAG "dist\$($env:ZIP_NAME)" "dist\SHA256SUMS.txt" --clobber
+            gh release edit $env:TAG --title "OmenTrackpadGuard $($env:TAG)" --notes-file "dist\release_notes.md"
+          } else {
+            gh release create $env:TAG "dist\$($env:ZIP_NAME)" "dist\SHA256SUMS.txt" --title "OmenTrackpadGuard $($env:TAG)" --notes-file "dist\release_notes.md"
+          }
