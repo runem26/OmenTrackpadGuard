@@ -35,6 +35,8 @@ public sealed class TouchpadHardwareEngine : IDisposable
     private const int AnomalyEscalationWindowMs = 20_000;
     private const int MultiFingerLiftDelayMs = 420;
     private const int ContaminatedWakeLiftDelayMs = 320;
+    private const int LowConfidenceEscalationMs = 60;
+    private const int LowConfidenceEscalationFrames = 3;
 
     private readonly object _stateLock = new();
     private readonly SemaphoreSlim _resetLock = new(1, 1);
@@ -95,6 +97,9 @@ public sealed class TouchpadHardwareEngine : IDisposable
     private int _consecutiveAnomalyResets;
     private long _lastAnomalyResetTick;
     private long _lowConfidenceStreakStartTick;
+    private int _lowConfidenceConsecutiveFrames;
+    private string _staticAnomalySource = "";
+    private bool _wakeRecalibrationPending;
     private int _lastEscalationTier;
     private bool _multiFingerSession;
     private uint _lastSingleContactId = uint.MaxValue;
@@ -183,6 +188,8 @@ public sealed class TouchpadHardwareEngine : IDisposable
                 _contaminatedWake = false;
                 _handoffResetPending = false;
                 _lowConfidenceStreakStartTick = 0;
+                _lowConfidenceConsecutiveFrames = 0;
+                _staticAnomalySource = "";
                 _multiFingerSession = false;
                 _lastSingleContactId = uint.MaxValue;
             }
@@ -246,6 +253,9 @@ public sealed class TouchpadHardwareEngine : IDisposable
             _handoffResetPending = false;
             _accumulatedTouchMs = 0;
             _lowConfidenceStreakStartTick = 0;
+            _lowConfidenceConsecutiveFrames = 0;
+            _staticAnomalySource = "";
+            _wakeRecalibrationPending = false;
             _multiFingerSession = false;
             _lastSingleContactId = uint.MaxValue;
         }
@@ -257,6 +267,7 @@ public sealed class TouchpadHardwareEngine : IDisposable
         _systemSuspended = false;
         lock (_stateLock)
         {
+            _wakeRecalibrationPending = true;
             _wakeVerifyAtTick = Environment.TickCount64 + 1200;
         }
         WakeMonitor();
@@ -510,6 +521,17 @@ public sealed class TouchpadHardwareEngine : IDisposable
         return delay;
     }
 
+    public static (int HoldMs, int SoakMs) GetDeepTierTimings(int escalationTier) => escalationTier switch
+    {
+        <= 0 => (45, 0),
+        1 => (120, 80),
+        2 => (260, 140),
+        _ => (450, 220)
+    };
+
+    public static bool ShouldEscalateLowConfidence(int consecutiveFrames, long streakMs) =>
+        consecutiveFrames >= LowConfidenceEscalationFrames && streakMs >= LowConfidenceEscalationMs;
+
     private static void InspectElanCollection(string devPath, ref string col01, ref string col03, ref string col04)
     {
         using SafeFileHandle h = NativeMethods.CreateFile(
@@ -580,6 +602,8 @@ public sealed class TouchpadHardwareEngine : IDisposable
                         _handoffResetPending = false;
                         _accumulatedTouchMs = 0;
                         _lowConfidenceStreakStartTick = 0;
+                        _lowConfidenceConsecutiveFrames = 0;
+                        _staticAnomalySource = "";
                         _multiFingerSession = false;
                         _lastSingleContactId = uint.MaxValue;
                     }
@@ -606,6 +630,7 @@ public sealed class TouchpadHardwareEngine : IDisposable
                         _lastFingerLiftTick = now;
                         _handoffCleanedSinceLastTouchpad = false;
                         _staticAnomalyDetected = true;
+                        _staticAnomalySource = "Col01";
                         _armedForLiftReset = true;
                         wake = true;
                     }
@@ -805,6 +830,8 @@ public sealed class TouchpadHardwareEngine : IDisposable
                 _armedForLiftReset = false;
                 _staticAnomalyDetected = false;
                 _lowConfidenceStreakStartTick = 0;
+                _lowConfidenceConsecutiveFrames = 0;
+                _staticAnomalySource = "";
                 _multiFingerSession = false;
                 _lastSingleContactId = uint.MaxValue;
                 return;
@@ -849,6 +876,7 @@ public sealed class TouchpadHardwareEngine : IDisposable
                     if (jump > 1500)
                     {
                         _staticAnomalyDetected = true;
+                        _staticAnomalySource = "Jump";
                         _armedForLiftReset = true;
                     }
                 }
@@ -869,12 +897,21 @@ public sealed class TouchpadHardwareEngine : IDisposable
                         _lowConfidenceStreakStartTick = now;
                         shouldWake = true;
                     }
-                    _staticAnomalyDetected = true;
+                    _lowConfidenceConsecutiveFrames++;
                     _armedForLiftReset = true;
+                    if (ShouldEscalateLowConfidence(_lowConfidenceConsecutiveFrames, now - _lowConfidenceStreakStartTick))
+                    {
+                        _staticAnomalyDetected = true;
+                        if (string.IsNullOrEmpty(_staticAnomalySource))
+                        {
+                            _staticAnomalySource = "LowConf";
+                        }
+                    }
                 }
                 else
                 {
                     _lowConfidenceStreakStartTick = 0;
+                    _lowConfidenceConsecutiveFrames = 0;
                 }
 
                 if (x.HasValue)
@@ -901,6 +938,7 @@ public sealed class TouchpadHardwareEngine : IDisposable
             else
             {
                 _lowConfidenceStreakStartTick = 0;
+                _lowConfidenceConsecutiveFrames = 0;
                 _lastSingleContactId = uint.MaxValue;
                 if (_wasTouching)
                 {
@@ -1042,6 +1080,8 @@ public sealed class TouchpadHardwareEngine : IDisposable
                 {
                     _armedForLiftReset = _contaminatedWake;
                     _staticAnomalyDetected = false;
+                    _lowConfidenceConsecutiveFrames = 0;
+                    _staticAnomalySource = "";
                     _handoffResetPending = false;
                     waitTimeoutMs = _contaminatedWake
                         ? (int)Math.Clamp(TypingQuietGuardMs - sinceTyping, 50, 2000)
@@ -1100,8 +1140,9 @@ public sealed class TouchpadHardwareEngine : IDisposable
                     if (neededMs <= 0)
                     {
                         long idleMs = now - _lastFingerLiftTick;
+                        string srcTag = string.IsNullOrEmpty(_staticAnomalySource) ? "" : $" [{_staticAnomalySource}]";
                         triggerReason = _staticAnomalyDetected
-                            ? $"Auto: Static Glitch Recovery ({idleMs}ms idle)"
+                            ? $"Auto: Static Glitch Recovery{srcTag} ({idleMs}ms idle)"
                             : _contaminatedWake
                                 ? $"Auto: Re-Clean Contaminated Wake ({idleMs}ms idle)"
                                 : $"Auto: Finger-Lift ({idleMs}ms idle)";
@@ -1189,6 +1230,8 @@ public sealed class TouchpadHardwareEngine : IDisposable
                     {
                         _armedForLiftReset = _contaminatedWake;
                         _staticAnomalyDetected = false;
+                        _lowConfidenceConsecutiveFrames = 0;
+                        _staticAnomalySource = "";
                         return new ResetResult(false, 0, _config.Mode.ToString(), true, "Aborted: user is typing");
                     }
                 }
@@ -1216,13 +1259,9 @@ public sealed class TouchpadHardwareEngine : IDisposable
                 }
             }
 
-            int i2cSettleMs = escalationTier switch
-            {
-                0 => cfg.SettleDelayMs,
-                1 => Math.Max(cfg.SettleDelayMs, 350),
-                2 => Math.Max(cfg.SettleDelayMs, 750),
-                _ => Math.Max(cfg.SettleDelayMs, 1200)
-            };
+            int i2cSettleMs = escalationTier <= 0
+                ? cfg.SettleDelayMs
+                : Math.Max(cfg.SettleDelayMs, GetDeepTierTimings(escalationTier).HoldMs);
 
             // Release BOTH Col03 (Touchpad) and Col01 (Mouse) sinks so ELAN0751 has ZERO open handles during D3 sleep
             await RunOnUiThreadAsync(() => RegisterRawInputOnUiThread(enableTouchpadAndMouse: false, enableKeyboardGuard: true));
@@ -1256,6 +1295,8 @@ public sealed class TouchpadHardwareEngine : IDisposable
                 _handoffResetPending = false;
                 _accumulatedTouchMs = 0;
                 _lowConfidenceStreakStartTick = 0;
+                _lowConfidenceConsecutiveFrames = 0;
+                _staticAnomalySource = "";
                 _multiFingerSession = false;
                 _lastSingleContactId = uint.MaxValue;
                 _lastEscalationTier = escalationTier;
@@ -1305,6 +1346,8 @@ public sealed class TouchpadHardwareEngine : IDisposable
     {
         await _resetLock.WaitAsync();
         string col04;
+        bool doWakeRecalibrate = false;
+        bool autoEnabled = false;
         try
         {
             lock (_stateLock)
@@ -1330,6 +1373,9 @@ public sealed class TouchpadHardwareEngine : IDisposable
             {
                 col04 = _col04Path;
                 _isResetting = false;
+                doWakeRecalibrate = _wakeRecalibrationPending;
+                _wakeRecalibrationPending = false;
+                autoEnabled = _config.AutoResetEnabled;
             }
         }
         finally
@@ -1352,6 +1398,10 @@ public sealed class TouchpadHardwareEngine : IDisposable
                 _postResetGuardUntilTick = Environment.TickCount64 + 2500;
             }
             WakeMonitor();
+        }
+        else if (doWakeRecalibrate && autoEnabled && !_systemSuspended)
+        {
+            await ExecuteResetAsync("Auto: Post-Sleep Wake Recalibration", isAuto: true);
         }
         StateChanged?.Invoke();
     }
@@ -1431,6 +1481,9 @@ public sealed class TouchpadHardwareEngine : IDisposable
                 _contaminatedWake = false;
                 _handoffResetPending = false;
                 _accumulatedTouchMs = 0;
+                _lowConfidenceStreakStartTick = 0;
+                _lowConfidenceConsecutiveFrames = 0;
+                _staticAnomalySource = "";
                 _multiFingerSession = false;
                 _lastSingleContactId = uint.MaxValue;
                 if (sentF24 || !success)
@@ -1484,9 +1537,8 @@ public sealed class TouchpadHardwareEngine : IDisposable
 
         bool canUseF24 = typingSafe && !IsAnyKeyboardKeyDown() && !IsForegroundWindowElevated() && !_systemSuspended;
 
-        // 1. Write Col04 Surface OFF (keep PTP Mode=3 on deep F24 resets so Col01 legacy mouse never wakes; full cycle on Tier 0 / silent)
-        bool cycleModeOff = !(escalationTier >= 1 && canUseF24);
-        bool offOk = WriteCol04OffAndClose(col04Path, cycleSurface: true, cycleMode: cycleModeOff, out string offErr);
+        // 1. Always cycle both Surface=0 and InputMode=0 so ELAN0751 firmware actually re-initializes PTP Mode 3 even when ETDService keeps ACPI in D0
+        bool offOk = WriteCol04OffAndClose(col04Path, cycleSurface: true, cycleMode: true, out string offErr);
 
         // 2. Toggle OS Precision Touchpad OFF only if safe from UIPI & typing drops
         if (canUseF24)
@@ -1523,12 +1575,7 @@ public sealed class TouchpadHardwareEngine : IDisposable
         }
         else
         {
-            (int targetHoldMs, int soakMs) = escalationTier switch
-            {
-                1 => (450, 220),
-                2 => (900, 450),
-                _ => (1500, 750)
-            };
+            (int targetHoldMs, int soakMs) = GetDeepTierTimings(escalationTier);
             d3SoakMs = soakMs;
 
             if (confirmedOff && !string.IsNullOrEmpty(acpiNodeId))
@@ -1609,7 +1656,7 @@ public sealed class TouchpadHardwareEngine : IDisposable
         }
         else if (escalationTier >= 1 && confirmedOff)
         {
-            detail = $"Deep Tier {escalationTier}: Fn+F11-grade OS 1->0->1 {totalSleepMs}ms hold (ACPI={FormatPowerState(lastPowerState)}; PTP=3, Surf=3)";
+            detail = $"Deep Tier {escalationTier}: OS 1->0->1 + Mode 0->3 {totalSleepMs}ms hold (ACPI={FormatPowerState(lastPowerState)}; PTP=3, Surf=3)";
         }
         else if (confirmedOff)
         {
